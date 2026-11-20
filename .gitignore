@@ -1,0 +1,10 @@
+.gradle/
+**/build/
+local.properties
+tests/out/
+tests/emu.err
+tests/emu.out
+*.jks
+*.keystore
+.idea/
+*.iml
