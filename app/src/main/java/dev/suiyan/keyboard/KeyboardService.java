@@ -103,10 +103,12 @@ public final class KeyboardService extends InputMethodService {
                                              int candidatesStart, int candidatesEnd) {
         super.onUpdateSelection(oldStart, oldEnd, newStart, newEnd, candidatesStart, candidatesEnd);
         if (selectionStart != newStart || selectionEnd != newEnd) {
+            boolean hadDraft = !draft.isEmpty();
             reset();
             selectionStart = newStart;
             selectionEnd = newEnd;
             render();
+            if (hadDraft && allowed()) message("输入位置已变化，请重新选中文字或听写");
         }
     }
 
@@ -270,9 +272,22 @@ public final class KeyboardService extends InputMethodService {
     }
 
     private void generate() {
-        if (busy || recognizer != null) return;
+        if (busy || recognizer != null) {
+            message(busy ? "正在生成，请稍等…" : "请先结束听写");
+            return;
+        }
         if (draft.isEmpty()) readSelection();
-        if (draft.trim().isEmpty() || !targetValid()) return;
+        if (draft.isEmpty()) return;
+        if (draft.trim().isEmpty()) {
+            message("选区只有空白，请重新选中文字");
+            return;
+        }
+        if (!targetValid()) {
+            reset();
+            render();
+            message("选区已变化，请重新选中文字并点「读取选区」");
+            return;
+        }
         Config config = new Config(this);
         if (!config.hasKey()) { message("请先打开随言应用，保存接口和 API Key"); return; }
         Config.Connection connection;
@@ -294,7 +309,12 @@ public final class KeyboardService extends InputMethodService {
                 main.post(() -> {
                     if (request != generation) return;
                     busy = false;
-                    if (!targetValid()) { reset(); render(); return; }
+                    if (!targetValid()) {
+                        reset();
+                        render();
+                        message("选区已变化，请重新选中文字后生成");
+                        return;
+                    }
                     output = result;
                     preview.setText(result);
                     message("生成完成，确认后填入");

@@ -2,7 +2,7 @@
 
 一款参考 KeycoBoard 公开交互设计、独立开发的中文安卓输入法。支持普通话听写、风格改写、翻译和选区替换。
 
-**[下载 Android 8.0 及以上安装包（v0.1.1）](https://github.com/mjm257/keycoboard/raw/refs/heads/main/downloads/suiyan-0.1.1.apk)**
+**[下载 Android 8.0 及以上安装包（v0.1.2）](https://github.com/mjm257/keycoboard/raw/refs/heads/main/downloads/suiyan-0.1.2.apk)**
 
 1. 在手机上安装 APK，打开「随言 AI 键盘」，点「启用输入法」，按系统提示启用随言。
 2. 使用原来的键盘，在「连接设置」填入服务地址、模型名和自己的 API Key，保存。默认配置为 DeepSeek，也可使用兼容 Chat Completions 的 HTTPS 服务。
@@ -22,3 +22,5 @@
 **构建。** 使用 JDK 17、Android SDK Platform 36 和 Build Tools 35。在环境变量 ANDROID_HOME 或本地 local.properties 中设置 SDK 路径，运行 `./gradlew assembleDebug lintDebug`（Windows 使用 `gradlew.bat`）。调试包在 `app/build/outputs/apk/debug/`。发布版采用项目专用签名，更新安装需使用同一签名。
 
 **验证。** 使用 Android 15 模拟器检查发布包安装、输入法启用、选区读取、回填、风格面板和缺少 Key 时的反馈。设备端测试使用模拟响应验证请求格式和返回文字解析。真实模型效果与真机麦克风听写需在接入服务后验证。
+
+连接失败时，可在「连接设置」点「测试已保存的连接」。该功能只发送固定短句。使用 DeepSeek 官方接口时，地址为 https://api.deepseek.com，模型可填 deepseek-flash。

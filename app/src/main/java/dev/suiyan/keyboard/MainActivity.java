@@ -102,6 +102,48 @@ public final class MainActivity extends Activity {
             key.setHint("输入服务商提供的 Key");
             status.setText("Key 已清除");
         }));
+        Button test = Ui.button(this, "测试已保存的连接", false, () -> {});
+        connection.addView(test);
+        TextView testStatus = Ui.text(this, "测试只发送固定短句，可能计入服务商额度。", 14, Ui.MUTED);
+        connection.addView(testStatus);
+        test.setOnClickListener(view -> testConnection(test, testStatus));
+    }
+
+    private void testConnection(Button button, TextView result) {
+        final Config.Connection saved;
+        try {
+            saved = config.snapshot();
+        } catch (Exception e) {
+            result.setText("无法读取已保存的连接，请重新填写并保存 API Key。");
+            return;
+        }
+        if (saved.key().isEmpty()) {
+            result.setText("请先填写 API Key 并点「保存连接」。");
+            return;
+        }
+        button.setEnabled(false);
+        result.setText("正在测试已保存的模型 " + saved.model() + "…");
+        new Thread(() -> {
+            String message;
+            try {
+                AiClient.rewrite(saved, "明天上午见。", new int[]{2, 2, 2, 2, 2, 1}, "不翻译");
+                message = "连接成功 · " + saved.model();
+            } catch (java.net.SocketTimeoutException e) {
+                message = "连接超时，请检查手机网络后重试。";
+            } catch (java.net.UnknownHostException e) {
+                message = "无法解析接口地址，请检查手机网络和保存的接口地址。";
+            } catch (java.io.IOException | IllegalArgumentException e) {
+                message = "连接失败 · " + e.getLocalizedMessage();
+            } catch (Exception e) {
+                message = "服务未返回可用文字，请检查模型名称和接口地址。";
+            }
+            String feedback = message;
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                result.setText(feedback);
+                button.setEnabled(true);
+            });
+        }, "suiyan-connection-test").start();
     }
 
     private void chooseFreeModel(EditText base, EditText model, EditText key) {

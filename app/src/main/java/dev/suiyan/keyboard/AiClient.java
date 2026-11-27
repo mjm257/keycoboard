@@ -28,7 +28,7 @@ final class AiClient {
             try(java.io.OutputStream out=conn.getOutputStream()) { out.write(bytes); }
             int status=conn.getResponseCode();
             if(status<200 || status>=300) {
-                String message=switch(status) { case 401,403 -> "鉴权失败，请检查 Key 和接口权限"; case 429 -> "请求过多或额度不足，请稍后重试"; case 404 -> "接口或模型不存在，请检查连接设置"; default -> "服务返回 HTTP "+status+"，请检查服务状态"; };
+                String message=switch(status) { case 401,403 -> "鉴权失败，请检查 Key 和接口权限"; case 402 -> "服务商余额不足，请检查 API 账户余额"; case 429 -> "请求过多或额度不足，请稍后重试"; case 404 -> "接口或模型不存在，请检查连接设置"; default -> "服务返回 HTTP "+status+"，请检查服务状态"; };
                 throw new java.io.IOException(message);
             }
             ByteArrayOutputStream output=new ByteArrayOutputStream();
