@@ -2,6 +2,7 @@ package dev.suiyan.keyboard;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
@@ -11,6 +12,14 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 
 public final class MainActivity extends Activity {
+    private record ModelPreset(String name, String endpoint, String model) {}
+
+    private static final ModelPreset[] FREE_MODELS = {
+        new ModelPreset("OpenRouter · 免费模型自动选择", "https://openrouter.ai/api/v1", "openrouter/free"),
+        new ModelPreset("OpenRouter · Gemma 4 31B 免费版", "https://openrouter.ai/api/v1", "google/gemma-4-31b-it:free"),
+        new ModelPreset("Groq · GPT-OSS 20B 免费额度", "https://api.groq.com/openai/v1", "openai/gpt-oss-20b")
+    };
+
     private TextView status;
     private Config config;
 
@@ -72,6 +81,8 @@ public final class MainActivity extends Activity {
         key.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
         key.setHint(config.hasKey() ? "已保存，留空保留" : "输入服务商提供的 Key");
         status = Ui.text(this, "", 14, Ui.GREEN);
+        Button freeModels = Ui.button(this, "选择免费模型", false, () -> chooseFreeModel(base, model, key));
+        connection.addView(freeModels, 2);
         connection.addView(status);
         LinearLayout actions = Ui.row(this);
         connection.addView(actions);
@@ -91,6 +102,34 @@ public final class MainActivity extends Activity {
             key.setHint("输入服务商提供的 Key");
             status.setText("Key 已清除");
         }));
+    }
+
+    private void chooseFreeModel(EditText base, EditText model, EditText key) {
+        String[] labels = new String[FREE_MODELS.length];
+        for (int i = 0; i < labels.length; i++) labels[i] = FREE_MODELS[i].name();
+        new AlertDialog.Builder(this)
+                .setTitle("免费模型")
+                .setItems(labels, (dialog, choice) -> {
+                    ModelPreset preset = FREE_MODELS[choice];
+                    if (!sameEndpoint(base.getText().toString(), preset.endpoint())) key.setText("");
+                    base.setText(preset.endpoint());
+                    model.setText(preset.model());
+                    boolean canReuse = config.hasKey() && sameEndpoint(config.base(), preset.endpoint());
+                    key.setHint(canReuse ? "已保存，留空保留" : "输入此服务商的 API Key");
+                    status.setText(canReuse
+                            ? "已填好模型，可保留已保存的 Key。点保存连接应用。"
+                            : "已填好地址和模型。请填写对应服务商的 Key，再保存。");
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private static boolean sameEndpoint(String first, String second) {
+        try {
+            return Core.endpoint(first).equals(Core.endpoint(second));
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
     }
 
     private EditText setting(LinearLayout parent, String label, String value) {
