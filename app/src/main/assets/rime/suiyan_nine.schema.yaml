@@ -1,0 +1,18 @@
+schema:
+  schema_id: suiyan_nine
+  name: 随言九键
+  version: "2"
+engine:
+  processors: [speller, selector, navigator, express_editor]
+  segmentors: [abc_segmentor, fallback_segmentor]
+  translators: [script_translator]
+speller:
+  alphabet: abcdefgh
+  algebra:
+    - xlit/abcdefghijklmnopqrstuvwxyz/aaabbbcccdddeeeffffggghhhh/
+translator:
+  dictionary: luna_pinyin
+  prism: suiyan_nine
+  enable_user_dict: false
+menu:
+  page_size: 9

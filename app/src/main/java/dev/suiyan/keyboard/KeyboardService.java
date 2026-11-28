@@ -34,6 +34,17 @@ public final class KeyboardService extends InputMethodService {
     private String anchorPackage = "";
     private int language;
     private boolean busy;
+    private KeyboardMode keyboardMode;
+    private boolean english;
+    private boolean upper;
+    private boolean directDictation;
+    private TextView keyboardStatus;
+    private final ExecutorService localInput = Executors.newSingleThreadExecutor();
+    private final StringBuilder composition = new StringBuilder();
+    private volatile long inputRevision;
+    private java.util.List<String> candidates = java.util.Collections.emptyList();
+    private LinearLayout candidateRow;
+    private InkPad inkPad;
     private java.util.concurrent.Future<?> pending;
 
     private void cancelRequest() {
@@ -44,18 +55,27 @@ public final class KeyboardService extends InputMethodService {
 
     @Override public boolean onEvaluateFullscreenMode() { return false; }
 
+    @Override public void onCreate() {
+        super.onCreate();
+        keyboardMode = new KeyboardMode(getSharedPreferences("keyboard", MODE_PRIVATE).getString("layout", null));
+    }
+
     @Override public View onCreateInputView() {
         panel = Ui.column(this);
         panel.setBackgroundColor(Ui.BG);
         int pad = Ui.dp(this, 8);
-        panel.setPadding(pad, pad, pad, pad);
         if (android.os.Build.VERSION.SDK_INT >= 35) {
+            android.view.WindowManager manager = getSystemService(android.view.WindowManager.class);
+            android.graphics.Insets bars = manager.getCurrentWindowMetrics().getWindowInsets()
+                    .getInsetsIgnoringVisibility(android.view.WindowInsets.Type.navigationBars());
+            panel.setPadding(pad + bars.left, pad, pad + bars.right, pad + bars.bottom);
             panel.setOnApplyWindowInsetsListener((view, insets) -> {
-                android.graphics.Insets nav = insets.getInsets(android.view.WindowInsets.Type.navigationBars());
+                android.graphics.Insets nav = android.graphics.Insets.max(bars,
+                        insets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.navigationBars()));
                 view.setPadding(pad + nav.left, pad, pad + nav.right, pad + nav.bottom);
                 return insets;
             });
-        }
+        } else panel.setPadding(pad, pad, pad, pad);
         render();
         return panel;
     }
@@ -63,6 +83,9 @@ public final class KeyboardService extends InputMethodService {
     @Override public void onStartInput(EditorInfo info, boolean restarting) {
         super.onStartInput(info, restarting);
         reset();
+        upper = false;
+        keyboardMode.closePanel();
+        clearComposition();
         selectionStart = info.initialSelStart;
         selectionEnd = info.initialSelEnd;
     }
@@ -73,6 +96,7 @@ public final class KeyboardService extends InputMethodService {
     }
 
     @Override public void onFinishInputView(boolean finishingInput) {
+        clearComposition();
         reset();
         super.onFinishInputView(finishingInput);
     }
@@ -85,6 +109,7 @@ public final class KeyboardService extends InputMethodService {
     @Override public void onDestroy() {
         reset();
         network.shutdownNow();
+        localInput.shutdownNow();
         super.onDestroy();
     }
 
@@ -104,6 +129,7 @@ public final class KeyboardService extends InputMethodService {
         super.onUpdateSelection(oldStart, oldEnd, newStart, newEnd, candidatesStart, candidatesEnd);
         if (selectionStart != newStart || selectionEnd != newEnd) {
             boolean hadDraft = !draft.isEmpty();
+            clearComposition();
             reset();
             selectionStart = newStart;
             selectionEnd = newEnd;
@@ -114,6 +140,7 @@ public final class KeyboardService extends InputMethodService {
 
     private void reset() {
         generation++;
+        directDictation = false;
         draft = "";
         output = "";
         originalSelection = "";
@@ -167,11 +194,19 @@ public final class KeyboardService extends InputMethodService {
     private void render() {
         if (panel == null) return;
         panel.removeAllViews();
+        keyboardStatus = null;
+        if (keyboardMode.panel() != KeyboardMode.Panel.AI || !allowed()) {
+            renderDaily();
+            return;
+        }
         LinearLayout top = Ui.row(this);
         panel.addView(top);
         top.addView(Ui.title(this, "随言", 19), new LinearLayout.LayoutParams(0,-2,1));
-        Button switcher = Ui.button(this, "切换键盘", false,
-                () -> getSystemService(InputMethodManager.class).showInputMethodPicker());
+        Button switcher = Ui.button(this, "返回键盘", false, () -> {
+            reset();
+            keyboardMode.closePanel();
+            render();
+        });
         top.addView(switcher, new LinearLayout.LayoutParams(Ui.dp(this,86),Ui.dp(this,40)));
         if (!allowed()) {
             panel.addView(Ui.text(this, "此输入框已关闭听写与 AI，请切换到常用键盘。", 14, Ui.MUTED));
@@ -221,6 +256,224 @@ public final class KeyboardService extends InputMethodService {
         panel.addView(second);
         Ui.addButton(second, Ui.button(this, "生成", true, this::generate));
         Ui.addButton(second, Ui.button(this, "确认填入", false, this::insert));
+    }
+
+    private void renderDaily() {
+        candidateRow = null;
+        inkPad = null;
+        DailyKeyboard keyboard = new DailyKeyboard(this, new DailyKeyboard.Actions() {
+            public void open(KeyboardMode.Panel next) {
+                if (!allowed() && (next == KeyboardMode.Panel.AI || next == KeyboardMode.Panel.TOOLS)) return;
+                if (next != KeyboardMode.Panel.NUMBERS && next != KeyboardMode.Panel.SYMBOLS) clearComposition();
+                keyboardMode.open(keyboardMode.panel() == next ? KeyboardMode.Panel.KEYS : next);
+                render();
+                if (keyboardMode.panel() == KeyboardMode.Panel.AI && selectionStart != selectionEnd) readSelection();
+            }
+            public void type(String key) {
+                if (!allowed() || english && keyboardMode.layout() == KeyboardMode.Layout.QWERTY) {
+                    commitDaily(key);
+                } else if ("1".equals(key)) {
+                    open(KeyboardMode.Panel.SYMBOLS);
+                } else if (composition.length() < 48) {
+                    composition.append(key);
+                    updateCandidates();
+                }
+            }
+            public void punctuate(String text) {
+                if (!candidates.isEmpty()) commitDaily(candidates.get(0) + text);
+                else if (composition.length() == 0) commitDaily(text);
+                else message("请先选择候选词或清除拼音");
+            }
+            public void erase() {
+                if (inkPad != null && inkPad.hasInk()) {
+                    clearComposition();
+                    inkPad.clear();
+                    showCandidates();
+                    return;
+                }
+                if (composition.length() > 0) {
+                    composition.setLength(composition.length() - 1);
+                    updateCandidates();
+                    return;
+                }
+                InputConnection ic = getCurrentInputConnection();
+                if (ic == null) return;
+                CharSequence selected = ic.getSelectedText(0);
+                if (selected != null && selected.length() > 0) ic.commitText("", 1);
+                else ic.deleteSurroundingTextInCodePoints(1, 0);
+            }
+            public void space() {
+                if (!candidates.isEmpty()) commitDaily(candidates.get(0));
+                else if (composition.length() == 0 && (inkPad == null || !inkPad.hasInk())) commitDaily(" ");
+            }
+            public void enter() {
+                if (!candidates.isEmpty()) commitDaily(candidates.get(0));
+                else if (composition.length() == 0 && !sendDefaultEditorAction(true)) sendKeyChar('\n');
+            }
+            public void toggleLanguage() {
+                clearComposition();
+                upper = false;
+                english = !english;
+                if (english) keyboardMode.choose(KeyboardMode.Layout.QWERTY);
+                else keyboardMode.choose(new KeyboardMode(getSharedPreferences("keyboard", MODE_PRIVATE)
+                        .getString("layout", null)).layout());
+                render();
+            }
+            public void shift() { upper = !upper; render(); }
+            public void dictate() {
+                if (!allowed()) { message("此输入框不能使用语音输入"); return; }
+                if (recognizer != null) { recognizer.stopListening(); return; }
+                clearComposition();
+                showCandidates();
+                listen();
+                directDictation = recognizer != null;
+            }
+        }, english || !allowed(), upper);
+        if (allowed()) keyboard.toolbar(panel);
+        else panel.addView(Ui.button(this, "切换系统输入法", false,
+                () -> getSystemService(InputMethodManager.class).showInputMethodPicker()));
+        switch (keyboardMode.panel()) {
+            case LAYOUTS -> {
+                LinearLayout row = Ui.row(this);
+                panel.addView(row);
+                addLayoutOption(keyboard, row, "九键", KeyboardMode.Layout.NINE);
+                addLayoutOption(keyboard, row, "26 键", KeyboardMode.Layout.QWERTY);
+                addLayoutOption(keyboard, row, "手写", KeyboardMode.Layout.HANDWRITING);
+            }
+            case TOOLS, PHRASES -> renderTools(keyboard);
+            default -> { }
+        }
+        keyboardStatus = Ui.text(this, "", 13, Ui.MUTED);
+        panel.addView(keyboardStatus);
+        keyboardStatus.setVisibility(View.GONE);
+        if (keyboardMode.panel() == KeyboardMode.Panel.NUMBERS || keyboardMode.panel() == KeyboardMode.Panel.SYMBOLS) {
+            keyboard.drawCharacters(panel, keyboardMode.panel() == KeyboardMode.Panel.NUMBERS);
+        } else {
+            if (allowed()) {
+                candidateRow = keyboard.candidateBar(panel);
+                showCandidates();
+            }
+            if (allowed() && keyboardMode.layout() == KeyboardMode.Layout.HANDWRITING) {
+                inkPad = new InkPad(this, this::recognizeInk);
+                panel.addView(inkPad, -1, Ui.dp(this, 138));
+            }
+            keyboard.drawKeys(panel, allowed() ? keyboardMode.layout() : KeyboardMode.Layout.QWERTY);
+        }
+    }
+
+    private void recognizeInk(java.util.List<java.util.List<android.graphics.PointF>> strokes) {
+        long revision = ++inputRevision;
+        candidates = java.util.Collections.emptyList();
+        showCandidates();
+        localInput.execute(() -> {
+            if (revision != inputRevision) return;
+            try {
+                var result = InkRecognizer.recognize(getApplicationContext(), strokes);
+                main.post(() -> {
+                    if (revision != inputRevision) return;
+                    candidates = result;
+                    showCandidates();
+                });
+            } catch (Exception | LinkageError error) {
+                main.post(() -> { if (revision == inputRevision) message("无法识别手写，请清空后重试"); });
+            }
+        });
+    }
+
+    private void clearComposition() {
+        inputRevision++;
+        composition.setLength(0);
+        candidates = java.util.Collections.emptyList();
+    }
+
+    private void updateCandidates() {
+        long revision = ++inputRevision;
+        String code = composition.toString();
+        candidates = java.util.Collections.emptyList();
+        showCandidates();
+        if (code.isEmpty()) return;
+        boolean nine = keyboardMode.layout() == KeyboardMode.Layout.NINE;
+        localInput.execute(() -> {
+            if (revision != inputRevision) return;
+            try {
+                var result = PinyinEngine.candidates(getApplicationContext(), nine, code);
+                main.post(() -> {
+                    if (revision != inputRevision) return;
+                    candidates = result;
+                    showCandidates();
+                    if (keyboardStatus != null) keyboardStatus.setVisibility(View.GONE);
+                });
+            } catch (java.io.IOException | LinkageError | RuntimeException e) {
+                main.post(() -> { if (revision == inputRevision) message("拼音引擎暂不可用，请重试"); });
+            }
+        });
+    }
+
+    private void showCandidates() {
+        if (candidateRow == null) return;
+        candidateRow.removeAllViews();
+        if (composition.length() > 0) candidateRow.addView(Ui.text(this, composition.toString() + "  ", 14, Ui.MUTED));
+        for (String candidate : candidates) {
+            Button button = Ui.button(this, candidate, false, () -> commitDaily(candidate));
+            candidateRow.addView(button, -2, Ui.dp(this, 38));
+        }
+    }
+
+    private void addLayoutOption(DailyKeyboard view, LinearLayout row, String name, KeyboardMode.Layout layout) {
+        view.key(row, name, 1, true, () -> {
+            clearComposition();
+            english = false;
+            keyboardMode.choose(layout);
+            getSharedPreferences("keyboard", MODE_PRIVATE).edit().putString("layout", layout.name()).apply();
+            render();
+        });
+    }
+
+    private void renderTools(DailyKeyboard view) {
+        LinearLayout row = Ui.row(this);
+        panel.addView(row);
+        view.key(row, "剪贴板", 1, true, () -> {
+            if (!allowed()) return;
+            android.content.ClipboardManager clipboard = getSystemService(android.content.ClipboardManager.class);
+            android.content.ClipData clip = clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0 || clip.getItemAt(0).getText() == null) {
+                message("剪贴板没有可粘贴的文字");
+                return;
+            }
+            commitDaily(clip.getItemAt(0).getText().toString());
+            keyboardMode.closePanel();
+            render();
+        });
+        view.key(row, "快捷短语", 1, true, () -> {
+            keyboardMode.open(keyboardMode.panel() == KeyboardMode.Panel.PHRASES
+                    ? KeyboardMode.Panel.TOOLS : KeyboardMode.Panel.PHRASES);
+            render();
+        });
+        if (keyboardMode.panel() == KeyboardMode.Panel.PHRASES) {
+            var prefs = getSharedPreferences("keyboard", MODE_PRIVATE);
+            LinearLayout phrases = view.candidateBar(panel);
+            int shown = 0;
+            for (String phrase : prefs.getString("phrases", "好的\n稍后回复你\n谢谢").split("\\r?\\n")) {
+                String value = phrase.trim();
+                if (value.isEmpty()) continue;
+                Button button = Ui.button(this, value, false, () -> {
+                    commitDaily(value);
+                    keyboardMode.closePanel();
+                    render();
+                });
+                phrases.addView(button, -2, Ui.dp(this, 38));
+                if (++shown >= 40) break;
+            }
+            if (shown == 0) phrases.addView(Ui.text(this, "在随言设置中添加快捷短语", 14, Ui.MUTED));
+        }
+    }
+
+    private void commitDaily(String text) {
+        clearComposition();
+        if (inkPad != null) inkPad.clear();
+        showCandidates();
+        InputConnection ic = getCurrentInputConnection();
+        if (ic != null) ic.commitText(text, 1);
     }
 
     private void addPreset(LinearLayout row, String name, int[] values) {
@@ -383,6 +636,11 @@ public final class KeyboardService extends InputMethodService {
                         return;
                     }
                     draft = text;
+                    if (directDictation) {
+                        directDictation = false;
+                        insert();
+                        return;
+                    }
                     render();
                     message("听写完成，可直接填入或生成润色结果");
                 }
@@ -391,7 +649,7 @@ public final class KeyboardService extends InputMethodService {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
             recognizer.startListening(intent);
-            record.setText("结束听写");
+            if (keyboardMode.panel() == KeyboardMode.Panel.AI && record != null) record.setText("结束听写");
             message("正在启动语音服务…");
         } catch (RuntimeException error) {
             stopRecognizer();
@@ -400,5 +658,11 @@ public final class KeyboardService extends InputMethodService {
         }
     }
 
-    private void message(String text) { if (feedback != null) feedback.setText(text); }
+    private void message(String text) {
+        if (keyboardMode.panel() == KeyboardMode.Panel.AI && feedback != null) feedback.setText(text);
+        else if (keyboardStatus != null) {
+            keyboardStatus.setText(text);
+            keyboardStatus.setVisibility(View.VISIBLE);
+        }
+    }
 }

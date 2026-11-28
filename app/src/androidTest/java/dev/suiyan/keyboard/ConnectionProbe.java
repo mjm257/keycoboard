@@ -15,11 +15,31 @@ import java.security.cert.Certificate;
 
 /** Device-side test with an in-process HTTPS fixture and throwaway credentials. */
 public final class ConnectionProbe extends Instrumentation {
-    @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
+    private boolean keyboard;
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        keyboard = args.containsKey("keyboard");
+        start();
+    }
 
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
+            if (keyboard) {
+                var context = getTargetContext();
+                var nine = PinyinEngine.candidates(context, true, "64426");
+                var full = PinyinEngine.candidates(context, false, "nihao");
+                if (!nine.contains("你好") || !full.contains("你好"))
+                    throw new AssertionError("Rime 九键 " + nine + "；全拼 " + full);
+                result.putString("pinyin", "PASS: 64426 and nihao both contain 你好");
+                var strokes = java.util.Arrays.asList(
+                    line(25,30,105,30), line(35,65,95,65), line(15,105,120,105));
+                var ink = InkRecognizer.recognize(context, strokes);
+                if (!ink.contains("三")) throw new AssertionError("手写「三」候选：" + ink);
+                result.putString("ink", "PASS: handwritten 三 appears in candidates");
+                finish(-1, result);
+                return;
+            }
             URL.setURLStreamHandlerFactory(protocol -> "https".equals(protocol) ? new URLStreamHandler() {
                 @Override protected URLConnection openConnection(URL url) { return new Fixture(url); }
             } : null);
@@ -42,6 +62,11 @@ public final class ConnectionProbe extends Instrumentation {
             result.putString("failure", error.toString());
             finish(0, result);
         }
+    }
+
+    private static java.util.List<android.graphics.PointF> line(float x1, float y1, float x2, float y2) {
+        return java.util.Arrays.asList(new android.graphics.PointF(x1, y1),
+                new android.graphics.PointF(x2, y2));
     }
 
     private static final class Fixture extends HttpsURLConnection {

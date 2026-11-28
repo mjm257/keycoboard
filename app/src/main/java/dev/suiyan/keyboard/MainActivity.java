@@ -69,6 +69,20 @@ public final class MainActivity extends Activity {
         editor.setText("材料已经看完了，明天上午我们一起讨论。");
         trial.addView(editor);
 
+        LinearLayout phrases = Ui.card(this);
+        page.addView(phrases);
+        phrases.addView(Ui.title(this, "快捷短语", 19));
+        phrases.addView(Ui.text(this, "每行写一条，键盘的工具箱可直接插入。", 14, Ui.MUTED));
+        var phrasePrefs = getSharedPreferences("keyboard", MODE_PRIVATE);
+        EditText phraseInput = Ui.field(this, "每行一条短语", 3);
+        phraseInput.setText(phrasePrefs.getString("phrases", "好的\n稍后回复你\n谢谢"));
+        phraseInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(1200)});
+        phrases.addView(phraseInput);
+        phrases.addView(Ui.button(this, "保存短语", false, () -> {
+            phrasePrefs.edit().putString("phrases", phraseInput.getText().toString()).apply();
+            toast("快捷短语已保存");
+        }));
+
         LinearLayout connection = Ui.card(this);
         page.addView(connection);
         connection.addView(Ui.title(this, "连接设置", 19));

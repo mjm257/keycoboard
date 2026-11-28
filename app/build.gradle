@@ -6,9 +6,14 @@ android {
         applicationId 'dev.suiyan.keyboard'
         minSdk 26
         targetSdk 35
-        versionCode 3
-        versionName '0.1.2'
+        versionCode 4
+        versionName '0.2.0'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
         testInstrumentationRunner 'dev.suiyan.keyboard.ConnectionProbe'
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+dependencies {
+    def localOnnx = rootProject.file('engine-inputs/onnxruntime-android.aar')
+    implementation localOnnx.exists() ? files(localOnnx) : 'com.microsoft.onnxruntime:onnxruntime-android:1.23.2'
 }
